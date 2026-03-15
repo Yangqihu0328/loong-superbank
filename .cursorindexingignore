@@ -1,0 +1,7 @@
+# 避免索引规则文件浪费上下文窗口
+.cursor/rules/
+memory-bank/archive/
+memory-bank/reflection/
+memory-bank/creative/
+docs/plans/
+docs/specs/
