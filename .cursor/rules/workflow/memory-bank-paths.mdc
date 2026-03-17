@@ -71,6 +71,8 @@ docs/
 
 **`/archive` 状态转换说明：** `/archive` 执行时先将阶段设为 `归档中`，归档操作完成后将 `tasks.md` 中任务标记为 `已完成`，最后将 `activeContext.md` 重置为 `空闲`。
 
+**状态一致性约束：** 所有阶段转换都必须原子地同时更新 `tasks.md`（任务状态字段）和 `activeContext.md`（当前阶段字段）。两者不一致即为状态漂移 bug，必须立即修正。
+
 `activeContext.md` 中的 `当前阶段` 字段**必须**使用以上状态值之一，或 `空闲` 表示无活跃任务。
 
 ### activeContext.md — 当前开发焦点
@@ -138,6 +140,19 @@ docs/
 8. **creative/*.md** — `/creative` 命令创建
 9. **reflection/*.md** — `/reflect` 命令创建
 10. **archive/*.md** — `/archive` 命令创建
+
+### 原子更新规则
+
+阶段切换时（特别是 `/build` 完成进入 `/reflect`），**必须在同一步骤中**同时更新 `tasks.md` 和 `activeContext.md`，避免状态漂移：
+
+- `tasks.md` 的任务状态与 `activeContext.md` 的当前阶段必须始终一致
+- 禁止只更新其中一个文件就进入下一步操作
+- 如果更新过程中出错，应重试直到两个文件都更新成功
+
+**原子更新检查清单（阶段切换时）：**
+1. 更新 `tasks.md` 中的任务状态和已完成的步骤清单
+2. 更新 `activeContext.md` 中的当前阶段、最后操作、活动决策
+3. 确认两个文件的状态一致后，才可继续下一步
 
 ## 禁止存储规则
 

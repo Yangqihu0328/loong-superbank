@@ -54,6 +54,13 @@ alwaysApply: true
 
 遇到 Bug 时使用 `/debug` 命令，它独立于主工作流。
 
+### 工作流规则文件
+
+| 规则 | 用途 | 路径 |
+|------|------|------|
+| 复杂度级别 | 判定任务级别、选择工作流路径 | `.cursor/rules/workflow/complexity-levels.mdc` |
+| Memory Bank 路径 | 文件结构、状态机、更新规则 | `.cursor/rules/workflow/memory-bank-paths.mdc` |
+
 ## 技能系统
 
 在执行任何任务之前，检查是否有相关技能适用。技能是强制性工作流，不是建议。
@@ -96,6 +103,10 @@ alwaysApply: true
 - `memory-bank/creative/creative-[feature-name].md` — 设计决策文档
 - `memory-bank/reflection/reflection-[task_id].md` — 回顾文档
 - `memory-bank/archive/archive-[task_id].md` — 归档文档
+
+### 状态一致性约束
+
+**阶段切换时必须原子更新 `tasks.md` 和 `activeContext.md`。** 两个文件的状态必须始终一致，禁止只更新其中一个就进入下一步操作。不一致即为状态漂移 bug，必须立即修正。详见 `.cursor/rules/workflow/memory-bank-paths.mdc`。
 
 ## 指令优先级
 
