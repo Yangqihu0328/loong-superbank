@@ -73,11 +73,75 @@ description: "初始化项目、检测环境、确定任务复杂度、路由到
 - 外部集成（第三方 API、WebHook）
 - 部署配置（环境变量、网络、HTTPS）
 
+### 4.5 前置验证清单（Level 2+）
+
+在确定复杂度级别后，对以下维度做快速检查：
+
+| 维度 | 检查内容 | 方法 |
+|------|---------|------|
+| **依赖可获取性** | 任务需要的第三方库/模型/服务是否可用？ | 检查 vcpkg.json、网络访问、模型文件 |
+| **环境就绪** | 构建工具链、测试框架、CI 能否支持？ | 快速 `cmake --build` 或 `npm run build` 验证 |
+| **构建目录就绪**（C++ 项目） | `build/` 目录是否存在且 CMake 已配置？ | 检查 `build/CMakeCache.txt`；如不存在，执行 `cmake -B build` 配置（含 vcpkg toolchain） |
+| **已有 artifact** | 计划新建的文件/组件是否已存在？ | Glob 扫描目标路径 |
+| **待处理事项** | `activeContext.md` 中是否有与本任务相关的遗留改进建议？ | 读取并标注关联 |
+
+如果发现阻碍项，在初始化报告中标注并建议处理方式（先解决/绕过/降级）。
+如果所有检查通过，在报告中注明"前置验证通过"。
+
+#### 环境检查清单（按 `.cursor/rules/workflow/van.md` 加载）
+
+加载 `.cursor/rules/workflow/van.md` 的检查项总览表，按当前任务的描述与涉及文件类型，匹配触发标签子集后逐项执行：
+
+- C1 vcpkg lock owner — `always`，每次都跑
+- C2 DB / 外部服务可达性 — 任务标签含 `pg/redis/docker/integration-test`，或修改 `docker-compose*.yml`
+- C3 CMake `BUILD_TESTS=ON` — 任务标签含 `c++/cmake/test/build/ctest`，或修改 `CMakeLists.txt`
+- C4 Windows 代理 7890 — 任务标签含 `download/vcpkg/npm-install/fetch/network/dependency`，跑 `bash scripts/check-windows-proxy.sh`
+
+每项独立产出 `[PASS] / [WARN] / [ERROR]`，按 `van.md` §4 的报告格式合并到本节末尾的初始化报告。≥1 项 ERROR 时显著提示「建议先修复后继续」，但不强制阻断。
+
 ### 5. Git 分支（Level 2+）
 
 对于 Level 2 及以上的任务，遵循 `.cursor/rules/skills/git-workflow.mdc`：
-- 检查当前 git 状态
-- 建议创建功能分支：`feature/[task-id]-[short-description]`
+
+#### 工作区清理（创建分支前）
+
+在创建功能分支前，运行 `git status` 检查工作区状态：
+- **干净状态** → 继续创建分支
+- **有未提交变更** → 分析变更归属：
+  - 属于上一任务的工作流产出物（Memory Bank、reflection、archive 文件）→ 自动提交到当前分支，消息：`chore(workflow): commit residual artifacts from previous task`
+  - 属于未完成的代码变更 → 提示用户选择：提交 / stash / 放弃
+  - 混合情况 → 分别处理，先提交工作流产出物，再处理代码变更
+
+#### 分支基线分析
+
+创建功能分支前，确定合适的基线分支（不一定是 main）：
+
+1. **检查任务代码依赖：**
+   - 任务描述是否引用了某个功能分支的代码？（如"落实 TASK-xxx 回顾的改进"、"补充 Phase X.Y 的测试"）
+   - 任务涉及的源文件是否仅存在于某个未合并分支？
+
+2. **交叉比对未合并分支列表：**
+   - 读取 `activeContext.md` 的「未合并分支」表
+   - 对每个候选分支执行 `git log --oneline main..<branch> -- <涉及的文件路径>` 检查是否包含相关代码
+
+3. **基线决策：**
+
+   | 场景 | 基线分支 | 示例 |
+   |------|---------|------|
+   | 任务修改的代码在 main 上已存在 | `main` | 修改工作流规则文件 |
+   | 任务依赖的代码仅在某个未合并分支上 | 该功能分支 | 为 Phase 1.4 的 aegisctl bench 补充测试 |
+   | 任务依赖多个未合并分支的代码 | 最近的公共祖先分支，或先合并依赖分支 | 跨子阶段的集成改进 |
+
+4. **向用户报告基线建议：**
+   ```
+   分支基线分析：
+   - 待修改文件：[文件列表]
+   - 文件在 main 上：[是/否]
+   - 建议基线：[main / feature/xxx]
+   - 原因：[简要说明]
+   ```
+
+- 建议创建功能分支：`git checkout -b feature/[task-id]-[short-description] <基线分支>`
 - 征求用户确认后执行
 
 ### 6. 更新 Memory Bank

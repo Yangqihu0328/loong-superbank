@@ -66,6 +66,43 @@ alwaysApply: false
 - [ ] [具体安全需求 2]
 ```
 
+### SR 模板：4 元组规范（A6，TASK-20260512+15-01 派生）
+
+每个 SR 不只描述"做什么"，必须显式 4 元组让 reviewer 和未来的代码审查能精确判定违规：
+
+| 维度 | 必填内容 | 示例 |
+|------|---------|------|
+| **必扫路径** | 哪些目录 / 文件 / 模式必须被检查 | `src/server/api_controller.cpp` 所有 JSON 序列化路径 / `tests/scripts/*.sh` 中所有 IP 字面量 |
+| **合法豁免** | 哪些场景明确允许（避免一刀切） | 文档示例代码 / `[frontmatter-change]` PR 标签 / E2E 测试 fixture |
+| **失败严重度** | `ERROR`（阻断 build/PR） / `WARN`（警告但不阻断） / `INFO`（提示性） | ERROR=租户隔离 / WARN=审计缺失 / INFO=fail-open 文档化 |
+| **检测方式** | 单元测试 / 集成测试 / 静态扫描 / 文档 grep / mutation testing | gtest 断言 / `tests/rules/test-*.sh` / `grep -E '<pattern>' src/` |
+
+### SR 模板示例
+
+```markdown
+**SR-N**：[一句话描述]
+- **必扫路径：** `src/server/api_controller.cpp` + `src/server/admin_controller.cpp` 所有响应序列化路径
+- **合法豁免：** dev mode 调试日志（仅 `DEBUG` 级别且禁止 `production` 环境激活）
+- **失败严重度：** ERROR（阻断 PR merge）
+- **检测方式：**
+  1. 单元测试：`tests/unit/server/test_<sr>_redaction.cpp` 注入含敏感字段的 fake response，断言输出不含明文
+  2. mutation testing：删除 redact 调用 → 测试 FAIL（参见 `test-driven-development.mdc` Mutation Testing 5 步流程）
+```
+
+### 反复模式（破除）
+
+- ❌ "SR-1：保护用户数据" → 范围模糊，reviewer 不知道哪些路径必须扫
+- ❌ "SR-2：避免 SQL 注入" → 检测方式缺失，无法判定通过
+- ✅ 4 元组完整 → reviewer 5 分钟内可精确判定 + 写自动化校验
+
+### 案例库
+
+| 任务 | SR | 范围不精确暴露的问题 |
+|------|----|---------------------|
+| TASK-20260510-01 | happy-dom audit | 必扫路径未明，第二次同类任务又重做一次 |
+| TASK-20260512-01 | SR1 LAN IP 字面量 | 范围未限定到 `tests/`，扫到无关测试 fixture |
+| TASK-20260513-01 | SR1-SR8 | 8 项 4 元组完整 → 100% mutation 命中（首次实战）|
+
 ## 二、OWASP Top 10 (2021) 检查清单（在代码审查中使用）
 
 审查代码时，逐项检查：

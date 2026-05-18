@@ -69,11 +69,11 @@ REFACTOR — 清理代码（保持测试绿色）
     ↓
 代码审查 — 自查规格合规性和代码质量
     ↓
-提交 — git commit
-    ↓
 标记任务：完成
     ↓
 更新 Memory Bank
+    ↓
+提交 — git commit（含代码变更 + MB 更新）
 ```
 
 ### 4. TDD 铁律
@@ -124,6 +124,13 @@ REFACTOR — 清理代码（保持测试绿色）
 
 **下一步：** 使用 `/reflect` 进行回顾
 ```
+
+### 7.5 收尾提交
+
+如果步骤 7 的最终验证后仍有未提交的 Memory Bank 变更（如 `activeContext.md` 焦点更新）：
+- 将变更纳入一次收尾提交
+- 提交消息：`chore(build): finalize [task_id] memory bank state`
+- 确保 working tree 干净后再输出构建完成报告
 
 ## 遇到问题时
 

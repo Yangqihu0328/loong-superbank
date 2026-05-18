@@ -24,11 +24,132 @@ alwaysApply: false
 - 一次性原型
 - 生成的代码
 - 配置文件
+- 覆盖补充模式（见下方）— 功能已实现但缺少测试时
 
-**不适用 TDD 但必须验证的场景：**
-- 纯文档任务（规则文件、README、Memory Bank 文件等）— 使用 grep/搜索验证替代 TDD
-- 验证方式：通过 grep 或文件搜索确认文档内容已正确写入，关键字段/节存在且正确
-- **验证步骤不可省略** — 即使不用 TDD，也必须有证据证明文档变更符合预期
+## 覆盖补充模式
+
+当功能已实现但缺少测试时，严格 TDD 的 RED 阶段不适用（测试会立即通过）。此时使用覆盖补充模式：
+
+1. **编写测试** — 覆盖已实现功能的正常行为
+2. **验证通过** — 测试应当立即通过（因为实现已存在）
+3. **验证有效性** — 临时注入缺陷确认测试能捕获。**这一步替代 TDD 中的 RED 阶段**，证明测试确实在检测正确的行为
+4. **补充边界** — 添加边界条件和异常路径测试
+5. **恢复并提交** — 恢复实现代码，确认全部通过
+
+**何时使用：**
+- 回顾改进中为已有功能补充测试
+- 代码审查后补充缺失的测试覆盖
+- 遗留代码增加安全网
+
+**何时不使用（仍应严格 TDD）：**
+- 新功能开发
+- Bug 修复（应先写复现测试）
+- 行为变更（应先写期望行为测试）
+
+计划中使用 `[覆盖补充]` 标记此模式的任务，详见 `writing-plans.mdc`。
+
+## Mutation Testing 5 步流程（A1，TASK-20260512+13-01 派生）
+
+每个 RED-GREEN-REFACTOR 闭环后**主动注入一处缺陷**验证测试能否捕获。这是"测试不是表象通过"的最终防线。
+
+### 适用场景
+
+| 场景 | 是否强制 | 说明 |
+|------|---------|------|
+| **[安全相关] 任务的所有 SR** | ✅ 强制 | 每条 SR 至少 1 处 mutation；mutation 与 SR 一对一映射 |
+| **Level 4 任务的每个 Epic** | ✅ 强制 | 至少 1 处 mutation 验证关键测试 |
+| **Level 3 任务的核心模块** | 🟡 推荐 | 视复杂度决定 |
+| **Level 1-2 任务** | ⚪ 可选 | 简单代码通常不需要 |
+
+### 5 步流程
+
+```
+0. 验证可编译  → 注入后必须先 `cmake --build` 成功（不只看 ctest）
+1. 注入缺陷    → 在实现中临时改一行（如 == → !=, return true → return false, 跳过校验）
+2. 跑测试      → 执行该 SR / 关键功能对应的所有测试
+3. 期望 FAIL   → 测试必须 fail。如果 PASS → 测试无效，必须加强
+4. 恢复实现    → 还原注入的缺陷
+5. 验证 PASS   → 测试再次全绿
+```
+
+> ⚠️ **第 0 步是 TASK-20260515-01 P0 教训**：mutation 注入若致编译失败（如删除整行调用、删除 include、注释掉变量定义），ctest 会**默认使用上一次成功 build 的旧二进制**，导致 mutation 报告"测试 PASS" 实际是"测试根本没跑新代码" 的静默 false negative。注入后必须显式 build + 检查 exit_code=0。
+
+### 实战案例库
+
+| 任务 | Mutation 数 | 命中率 | 备注 |
+|------|-----------|-------|------|
+| TASK-20260512-01 | 5/5 | 100% | SR1-SR5 全部触发对应测试 FAIL |
+| TASK-20260513-01 | 8/8 | 100% | SR1-SR8 全部触发对应测试 FAIL |
+| TASK-20260515-01 | 4/4 | 100% | M1 跳过 enforcement / M2 错误状态码 / M3 跳过 audit / M4 跳过 redact |
+
+### 常见 mutation 模板
+
+| 类别 | 模板 | 期望 FAIL 测试 |
+|------|------|--------------|
+| **跳过校验** | `if (false && check_enabled && ...)` | 拒绝路径测试 |
+| **反转条件** | `if (!cond)` ↔ `if (cond)` | 等价类划分测试 |
+| **状态码错误** | `return 429` → `return 200` | 状态码断言测试 |
+| **跳过 audit/log** | 注释 `audit_logger->logAction(...)` | 审计追溯测试 |
+| **跳过 redact/encode** | 删除 `redactSensitive(payload)` 调用 | 敏感字段测试 |
+| **常数偏移** | `+1` → `-1`, `>= 10` → `>= 11` | 边界条件测试 |
+
+### 记录到 reflection
+
+mutation 测试结果必须记录到 `memory-bank/reflection/reflection-<task_id>.md`，格式：
+
+```
+| Mutation | 注入位置 | 期望 FAIL 测试 | 实际结果 | SR 映射 |
+|---------|---------|-------------|---------|--------|
+| M1 | gateway_runtime.cpp:1268 跳过 enforcement | test_quota_enforcement_returns_429 | FAIL ✅ | B1 主路径 |
+```
+
+### 反模式（破除）
+
+- ❌ "测试通过了，相信它"——立即通过的测试可能完全无效
+- ❌ "mutation 太麻烦，下次做"——5 分钟成本换 SR 真值
+- ❌ **删整行调用 / 删 include / 注释掉变量定义** → 致编译失败 → 静默 false negative（TASK-20260515-01 M3 实战教训）
+- ❌ **解引用 nullptr / 制造 segfault** → 测试结果不可读 → 无法区分"测试捕获到"还是"测试自身崩溃"（TASK-20260515-01 M4 实战教训）
+- ✅ 写完测试立即跑 mutation，将"恢复后绿"作为闭环退出条件
+- ✅ **优选 mutation 模板**：保持类型 + 副作用 schema 一致的最小变更（如 `inc(label)` → `inc(label, 0.0)` / `return X` → `return Y`，X/Y 同类型同语义层级）
+
+## Infra/脚本/CI 胶合层 TDD 等价路径（TASK-20260420-01 + 20260421-01 固化）
+
+当实现目标是 **shell 脚本 / CMake / CI workflow / 无法 mock 的框架胶合**（如 `grpc::AuthContext`、Drogon `HttpRequest`）时，严格 TDD 的 RED 阶段仍然可行——只是形式从"单元测试框架"退化为"自测脚本 + 静态校验 + 缺陷注入"。
+
+### 四层退化等价路径
+
+| 场景 | RED 等价动作 | GREEN 等价动作 | REFACTOR |
+|------|-------------|---------------|---------|
+| **Shell 脚本** | 写 `tests/scripts/test_<name>.sh` 自测 → 跑它 → 看 missing 脚本 / missing 产物 / 负路径失败 | 写 `scripts/<name>.sh` → 再跑自测 → 绿 | 消除 `trap` / `mktemp` 样板，抽 helper |
+| **CI workflow** | 先在本地 `yaml` lint（`actionlint`）看新 job 触发到期望的 step；或临时把 workflow 里的一个 step 改成 `exit 1` 看 CI 红 | 修复让 CI 绿 | — |
+| **框架胶合（不可 mock）** | 把纯逻辑抽成 static helper（如 `BearerTokenCredentialsPlugin::authorizationValue`），对 helper 严格 TDD | 胶合层（构造、注册、生命周期）写最薄的 wrapper，靠集成测试兜底 | 胶合层只留薄壳 |
+| **数据基础设施层（A11，TASK-20260507-01 派生）** | 写 typed test fixture（如 `<Memory, SQLite, PG>` 三参数化）→ 写 schema migration 测试 → 看 schema 缺失/错列名 FAIL；或拿 typed test 跑某后端的"等价行为对比测试"看 mismatch | 写 schema migration SQL → 实现适配器 7-N 个虚方法 → typed test 全绿 | 抽 helper（如 `pgRowToRollout`），消除 SQL 拼接 |
+
+### 数据基础设施 TDD 关键纪律（A11）
+
+不要因为"基础设施"就退化为"先写实现再补测试"。等价路径如下：
+
+- **DB schema migration**: schema-level UNIQUE INDEX / CHECK constraint 必须有"raw-SQL 拦截测试"（绕过应用层直接 INSERT 违规数据，期望 DB 拒绝）
+- **跨后端等价**: 用 typed test fixture（gtest TYPED_TEST_SUITE）让同一组测试自动跑 Memory/SQLite/PG 三后端，发现行为不一致
+- **集成测试门控**: 用环境变量 `AEGISGATE_PG_URL` / `AEGISGATE_REDIS_URL` 守门：未设则 `GTEST_SKIP()` 而非崩溃
+
+### 关键纪律
+
+- **"难以 TDD" = 需要被抽成纯函数的信号**（反复模式 11+ 次）。看到自己正打算"先实现再补测"时，**立刻停下**重新设计，而不是退化为事后补测。
+- 所有新 shell 脚本位置模板：`scripts/<name>.sh` + `tests/scripts/test_<name>.sh`（3 场景最小集：happy path / 负路径 / 边界）。
+- CI 里独立 job 跑 `tests/scripts/test_*.sh` + `shellcheck scripts/**/*.sh`（详见本任务 `.github/workflows/ci-control-plane.yml` 模板）。
+
+### Shell `set -euo pipefail` 5 个反复踩过的坑（TASK-20260421-01 固化）
+
+所有新 shell 脚本必须预防下列 5 条；发现它们存在时在计划阶段就应预埋对策：
+
+1. **`pgrep`/`grep` 无匹配返 1**：与 `pipefail` 叠加会吃掉整段 pipe 输出导致脚本静默退出。修复：`pgrep -f ... 2>/dev/null | wc -l || true`
+2. **`setsid` 非交互会话下 bash 静默丢 SIGINT**：`trap cleanup INT` 不触发。修复：自测用 SIGTERM（trap 同时覆盖 `EXIT INT TERM` 时等价）
+3. **命令替换 `x=$(...)` 失败被 `set -e` 抓**：若命令合法允许失败，加 `|| true` 或 `|| echo ""`
+4. **`mktemp -d` 权限不确定**：显式 `chmod 700 "$WORKDIR"`（放 TLS 私钥、API token 必做）
+5. **`trap EXIT`（单独）只覆盖正常退出**：必须 `trap cleanup EXIT INT TERM`，否则 Ctrl+C 或 `kill` 不清理 tmp
+
+详见 `memory-bank/systemPatterns.md` "Shell infra 脚本的安全模板"。
 
 ## 铁律
 
@@ -132,11 +253,42 @@ alwaysApply: false
 
 - 在测试之前写了代码
 - 实现之后写测试
-- 测试立即通过
+- 测试立即通过（**例外：覆盖补充模式下这是预期行为**）
 - 无法解释测试为什么失败
 - 合理化"就这一次"
 
 **以上所有意味着：删除代码。用 TDD 重新开始。**
+（覆盖补充模式除外——当任务在计划中明确标记为 `[覆盖补充]` 时，测试立即通过是正常的，但必须通过缺陷注入验证有效性。）
+
+## C++ 反模式补强：Header `override` 渐进暴露（A12，TASK-20260507-01 派生）
+
+新增 `virtual` override 时**禁止**先在 header 加 `override` 再补 .cpp 实现——会导致 header 编译失败，拖累所有 includer，浪费多次 rebuild。
+
+### 错误顺序（破除）
+
+```
+1. 在 .h 加 override 声明     → header 编译 OK 但链接失败
+2. 跑全局 build                → 所有 includer 都报 "undefined reference"
+3. 才在 .cpp 写实现            → 修复
+```
+
+### 正确顺序（A12）
+
+```
+1. 先在 .cpp 写完整实现 + 内部测试       (header 不变，不影响 includer)
+2. 临时在 header 加 forward declaration  (如需要)
+3. 最后才把 override 暴露到 header        (最后一步，且通过 includer 全 build 验证)
+```
+
+### 适用场景
+
+- 给抽象基类（如 `PersistentStore`）加新虚方法
+- 给 strategy interface 加新 hook
+- 给观察者 / 访问者模式加新事件类型
+
+### 真实案例
+
+TASK-20260507-01 PG rollout 后端：先在 `pg_persistent_store.h` 暴露 7 个 override 声明，然后所有 includer rebuild 都失败 → 浪费 10+ 分钟逐个补实现。改用渐进暴露：每个方法先 .cpp 写完跑测试，最后批量暴露到 header，零浪费。
 
 ## Bug 修复示例
 
@@ -177,6 +329,14 @@ function submitForm(data) {
 - **测试意外失败、无法理解原因** → 切换到 `systematic-debugging.mdc`
 - **TDD 循环完成后** → 执行代码审查（`code-review.mdc`），然后提交（`git-workflow.mdc`）
 - **所有任务完成后** → 执行完成验证（`verification.mdc`）
+
+## 编码前检查清单
+
+在编写任何实现代码之前：
+
+- [ ] **Grep 确认枚举/API 命名** — 引用项目中的枚举值（如 `ErrorCode::*`、`Role::*`、`Feature::*`）、
+  工具函数（如 `safeColumnText`）、类型名之前，先用 Grep 确认准确名称。
+  不要凭记忆使用 — 已多次因此产生编译错误（反复模式 9+ 次）。
 
 ## 完成验证清单
 

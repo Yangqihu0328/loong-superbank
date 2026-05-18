@@ -28,6 +28,50 @@ alwaysApply: false
 - 一起变更的文件应该放在一起
 - 在现有代码库中遵循已有模式
 
+### 新建文件冲突检查
+
+在计划中标注"创建"的每个文件，**必须**先执行 Glob 扫描确认目标路径不存在：
+- 如果文件已存在 → 将操作从"创建"改为"修改"，并审查已有内容的结构再决定增补方式
+- 如果同名文件存在于不同路径 → 评估是否应复用已有文件或确认新路径命名合理
+
+### 外部契约预检清单（反复模式 3+ 次，TASK-20260421-01 固化）
+
+当计划需要调用/引用**外部二进制、CLI、构建产物、proto 生成物**时，**必须**在起草计划前从源码/磁盘读到真实契约，不可凭记忆或仅看头文件。常见陷阱：
+
+| 类型 | 陷阱示例（真实案例） | 预检动作 |
+|------|---------------------|---------|
+| **CLI 子命令名** | CHANGELOG 写 `submit`，实际是 `apply`（TASK-20260421-01） | 从 subcommand dispatcher 实现体 `grep` 出所有字面量：`grep -nE '"[a-z_-]+"\s*==\|subcommand\s*=\s*"' src/cli/*.cpp` |
+| **CLI flag 是否生效** | `runCurrent` 签名接受 `OutputFormat` 但函数体 `/*fmt*/` 忽略该参数（TASK-20260421-01） | 不只看头文件签名；必须读 `run*` 实现体，确认 flag 真被消费 |
+| **构建产物路径** | 假设 `build-cp-on/aegisgate-control-plane`，实际在 `build-cp-on/src/control_plane/aegisgate-control-plane`（TASK-20260421-01） | `find $BUILD_DIR -maxdepth 4 -name '<target>' -type f -executable` 实测 |
+| **proto 生成物字段** | 手写 OpenAPI/Schema 漏字段 | 按 proto 的 `grep -P '=\s*\d+\s*;'` 列全字段清单，作为计划附录 |
+| **脚本/工具可用性** | `openssl`/`actionlint`/`shellcheck` 在目标环境不存在 | `command -v <tool>` 或 `which <tool>`；若 CI 安装则在计划里显式列安装步骤 |
+| **build dir 实际可执行性（BD-1）** | M3 CP+PG 路径裁剪根因（TASK-20260513-01） | `ls build-* 2>/dev/null` 探查 build dir 存在性 + `cat <build_dir>/CMakeCache.txt \| grep BUILD_TESTS` 确认测试已开 |
+| **vcpkg 实际 feature 集（BD-2）** | 假设 `ENABLE_ONNX` 实际是 `AEGISGATE_ENABLE_ONNX`（TASK-20260513-01） | `ls $VCPKG_ROOT/installed-*/x64-linux/share` 列出实际安装的依赖；`grep -rE '^(option\|set).*ENABLE_' src/CMakeLists.txt` 列实际宏名 |
+| **依赖审计（A8）** | `npm install <pkg>` 后未跑 `npm audit` 引入 CVE（TASK-20260510-01 happy-dom CRITICAL） | 每个新增/替换依赖必须跑 `npm audit` / `cargo audit` / `pip audit`；HIGH+ CVE 阻断（参见 `security.mdc` §4） |
+| **枚举值/字段名预检（A9）** | `ErrorCode::ValidationFailed` 不存在导致编译失败（TASK-20260510-01） | 伪代码用到的具体枚举值 / 字段名也要 `grep` 验证（不仅类名）：`grep -rE 'ErrorCode::\w+' include/aegisgate/error_codes.h` 实测 |
+| **外部框架行为假设（A10）** | drogon `addALocation` 行为假设错（TASK-20260508-01） | 涉及外部框架行为变更的任务，规划期单独 Epic 0 实测脚手架（最小 demo + curl/单测 验证假设），再正式 Epic 1+ 写实现 |
+| **正则 / 字符串模式 false-positive 反向验证（A13，TASK-20260515-01 C4 派生）** | mojibake 检测 regex `[\xc2-\xc3][\x80-\xbf]{1,2}` 误报合法中文字符（TASK-20260515-01 C4 第一版需 `f7967f6` fix） | 任何"扫描型"规则（mojibake / 敏感字段 / 命名约定）必须配 **正反双样本**：(1) 正样本"应触发"测试 (2) **反样本"必须不触发"** 测试。Plan 期就把反样本（合法 CJK / 合法 token-like 字段名 / 合法路径）列入测试清单 |
+| **现状 vs 目标差距 grep 验证（A14，TASK-20260515-01 B1 派生）** | Plan 文档说"ModalityRateLimiter 装配齐备"，build 期 grep 才发现 GatewayRuntime 完全无该 member（TASK-20260515-01） | 不只 grep "是否提到"该组件；必须 grep **实际装配证据**：`grep -nE '(\bmodality_rate_limiter_\b\|setModalityRateLimiter)' src/server/gateway_runtime.{h,cpp}` 验证成员/setter/init 三件套都存在 |
+
+**强制产物：** 计划文档的"文件结构"或"前置依赖"章节列出预检结果（可以是一句话："已 grep 确认 `apply/approve/reject/activate/rollback/current/list/show/diff` 8 个子命令；runCurrent/runList/runGet 忽略 `--output` flag，集成脚本走 table 解析"）。
+
+### Cursor Sandbox 约束扫描（A7，TASK-20260512-01 派生）
+
+外部契约预检阶段必须按 `memory-bank/techContext.md`「Cursor Sandbox 开发环境约束」清单逐项核对，避免 plan 期写下不可执行的步骤：
+
+| 维度 | sandbox 行为 | plan 期对策 |
+|------|-------------|-----------|
+| **C-S1 网络 allowlist** | 仅 npm/pypi/crates.io/GitHub 等可达；LAN IP 默认拦截 | 任务涉及 LAN 服务（Windows 主机代理 / 内网 mirror），plan 中显式标注 `required_permissions: full_network`，或拆分到 host shell |
+| **C-S2 powershell.exe 不可用** | sandbox 内 `powershell.exe` 互操作失败（`UtilConnectUnix:533`） | 涉及 Windows 互操作的命令拆到 `--full` 模式由 host shell 跑（参见 `scripts/check-windows-proxy.sh` 双模式范式） |
+| **C-S3 sudo 不可用** | sandbox 拒绝 `sudo` | 写入 system 目录 / 改 owner 的步骤必须由 host shell 执行 |
+| **C-S4 LAN IP 直连** | 默认拦截非 allowlist 主机 | 同 C-S1 |
+| **C-S5 受版本控制文件不得含具体 LAN IP** | 防 IP 漂移 + 防泄露 | plan 中所有示例 IP 用 `<placeholder>` 占位（`<your_lan_proxy_host>` 等） |
+| **C-S6 USB/设备文件不可访问** | sandbox 拒绝 `/dev/usb*` 等 | 硬件相关任务直接拆到 host shell |
+
+实战提示：
+- 任务文档/规则文件中**绝不**出现具体 LAN IP 字面量（参见 `memory-bank/activeContext.md` SR1 工作区级安全需求）
+- plan 期声明 `required_permissions` 而非到 build 期"command failed"才补
+
 ## 小块任务粒度
 
 **每一步是一个动作（2-5 分钟）：**
@@ -55,10 +99,21 @@ alwaysApply: false
 ---
 ```
 
-## 任务结构模板
+## 测试模式选择
+
+计划中的每个任务必须标注测试模式。根据代码现状选择：
+
+| 模式 | 标记 | 适用场景 | 核心流程 |
+|------|------|---------|---------|
+| **TDD 模式** | `[TDD]` | 功能未实现，从零开始 | RED → GREEN → REFACTOR |
+| **覆盖补充模式** | `[覆盖补充]` | 功能已实现但缺少测试 | 写测试 → 验证通过 → 验证有效性 → 补充边界 |
+
+**判断方法：** 如果实现代码已存在（来自之前的任务或分支），测试会立即通过 → 使用覆盖补充模式。
+
+## TDD 模式任务模板 [TDD]
 
 ```markdown
-### 任务 N：[组件名称]
+### 任务 N：[组件名称] [TDD]
 
 **文件：**
 - 创建：`exact/path/to/file.py`
@@ -80,6 +135,37 @@ alwaysApply: false
   预期：PASS
 
 - [ ] **步骤 5：提交**
+  [具体 git 命令]
+```
+
+## 覆盖补充模式任务模板 [覆盖补充]
+
+```markdown
+### 任务 N：[组件名称] [覆盖补充]
+
+**文件：**
+- 已有：`exact/path/to/existing_impl.cpp`（已实现，缺少测试）
+- 测试：`tests/exact/path/to/test.cpp`
+
+- [ ] **步骤 1：编写测试覆盖正常路径**
+  [具体测试代码]
+
+- [ ] **步骤 2：运行测试验证通过**
+  运行：[具体命令]
+  预期：PASS（实现已存在）
+
+- [ ] **步骤 3：验证测试有效性**
+  临时在实现中注入缺陷（如注释掉关键逻辑），确认测试能捕获失败。
+  验证后恢复实现代码。
+
+- [ ] **步骤 4：补充边界和异常用例**
+  [边界条件测试代码]
+
+- [ ] **步骤 5：运行全部测试验证通过**
+  运行：[具体命令]
+  预期：PASS
+
+- [ ] **步骤 6：提交**
   [具体 git 命令]
 ```
 
@@ -121,6 +207,86 @@ alwaysApply: false
 - 计划中包含完整代码（不是"添加验证"）
 - 确切的命令和预期输出
 - DRY、YAGNI、TDD、频繁提交
+
+## Epic 拆分原则：可延后边界预设（A4，TASK-20260513-01 派生）
+
+plan 期 Epic 拆分应预先标识"可延后子任务边界"，避免 build 期"看到 commit 跨度过大才决定延后"的事中决策（TASK-20260513-01 Epic 5.1c per-request enforcement 教训）。
+
+### 实操规则
+
+- **`[deferrable]` 标签**：在任务标题加 `[deferrable]` 标签，标明"如时间或风险压力下可延后到下一任务"
+- **plan §0 显式列表**：在前置依赖章节列出"本任务可延后的 Epic / 任务"清单，按风险评估
+- **判定标准**：
+  - **可延后**：单独可工作 + 不阻塞下游 + 可在后续任务独立验收
+  - **不可延后**：核心路径 + 阻塞测试 + 强依赖
+
+### 反模式（破除）
+
+- ❌ build 期看到 N 个 commit 后临时决定"这个 Epic 留给下一任务"——容易遗漏 reflection / 文档同步
+- ✅ plan 期就识别可延后边界，build 期按计划执行
+
+## 前后端协同契约（A5，TASK-20260513-01 派生 / TASK-20260510-01 同类）
+
+plan 期对**前后端协同任务**必须显式列「前端依赖的后端 API/契约」清单，避免前端用启发式估算导致与后端实际契约不一致。
+
+### 强制清单格式
+
+| 前端组件 | 依赖的后端 API | 字段清单 | grep 验证位置 |
+|---------|--------------|---------|--------------|
+| `Savings.tsx` modality 卡 | `GET /admin/api/savings/summary` | `cost_by_modality.image / text / audio` | `src/server/admin_controller.cpp:Lxxx` |
+| ...（每个前端 → 后端的依赖都列） | | | |
+
+### 验证步骤
+
+每个字段必须通过 `grep` 在 backend 源码中验证存在：
+```bash
+grep -nE 'cost_by_modality\|"image"\|"text"\|"audio"' src/server/admin_controller.cpp
+```
+
+如果后端字段不存在 → plan 必须显式列"补 backend API 的子任务"，禁止前端用启发式占位。
+
+### 反复模式
+
+- TASK-20260513-01 Savings 卡片用启发式估算（后端 cost_by_modality 未在本任务暴露）
+- TASK-20260510-01 Dashboard mock 数据替换需先扩 admin API → 同类问题
+
+## 设计模板：C++ 对象生命周期与 destruction order（A2，TASK-20260513-01 派生）
+
+Level 4 C++ design 文档**必须**包含「对象生命周期与 destruction order」小节，尤其涉及：
+
+### 必检场景
+
+- `unique_ptr` 跨成员的 adapter / non-owning pointer 模式
+- 析构顺序对 dangling pointer 的影响（C++ 类成员销毁顺序与声明顺序相反）
+- adapter 持有指向其它成员（已销毁）的非拥有指针 → use-after-free
+
+### 设计文档检查清单
+
+| 项 | 必填内容 |
+|----|---------|
+| **成员声明顺序** | 显式列出所有 unique_ptr / shared_ptr 成员声明顺序 |
+| **析构依赖图** | 哪个成员析构时还需要访问其它成员？画出依赖箭头 |
+| **adapter 模式** | 如果有 adapter（non-owning pointer to another member），明确"被指向成员必须比 adapter 后销毁" |
+| **测试策略** | 用 ASAN / valgrind 验证；或显式手动 reset 测试 |
+
+### 真实案例
+
+TASK-20260513-01 `OpenAIModalityUpstreamAdapter` destruction order bug：adapter 持有非拥有指针指向 `OpenAIConnector*`，但 `unique_ptr<OpenAIModalityUpstreamAdapter>` 在 `unique_ptr<OpenAIConnector>` 之后声明 → adapter 析构时访问已销毁的 connector → 经验性发现，列入 reflection。
+
+修复：调整声明顺序使 adapter 先于 connector 销毁，或改用 shared_ptr。
+
+## 数据库 Schema 变更检查
+
+当任务涉及数据库表结构变更时，计划中**必须**包含：
+
+| 维度 | 必需内容 |
+|------|---------|
+| **迁移语句** | 明确的 `ALTER TABLE` / `CREATE TABLE` SQL |
+| **回滚方案** | 如何撤销 schema 变更 |
+| **数据兼容性** | 已有数据是否需要迁移/转换 |
+| **零停机策略** | 是否需要分阶段发布（先扩列 → 部署新代码 → 清理旧列） |
+
+如果任务不涉及 DB 变更，跳过此检查。
 
 ## 执行交接
 

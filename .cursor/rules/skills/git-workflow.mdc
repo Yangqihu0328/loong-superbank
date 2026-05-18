@@ -42,6 +42,21 @@ alwaysApply: false
 - `test(auth): add login failure test cases`
 - `refactor(db): extract connection pool logic`
 
+## 工作流产出物提交
+
+工作流命令（`/build`、`/reflect`、`/archive`）产生的 Memory Bank 和文档变更也需要提交，确保 git 历史完整反映工作流全生命周期。
+
+| 场景 | 提交消息格式 |
+|------|------------|
+| `/build` TDD 循环 | 代码 + MB 更新合并提交（使用常规 `feat`/`fix` 等类型） |
+| `/build` 收尾 | `chore(build): finalize [task_id] memory bank state` |
+| `/reflect` 产出物 | `docs(reflect): add reflection for [task_id]` |
+| `/archive` 产出物 | `docs(archive): add archive for [task_id]` |
+| `/archive` 最终重置 | `chore(workflow): complete [task_id] and reset to idle` |
+| `/van` 遗留清理 | `chore(workflow): commit residual artifacts from previous task` |
+
+**原则：** 每个工作流阶段结束时，working tree 应为干净状态。
+
 ## 完成开发分支
 
 当所有任务完成并通过验证后：
@@ -68,12 +83,52 @@ alwaysApply: false
 
 根据用户选择执行对应操作，每步都需要验证。
 
+## Commit 消息 Unicode 自检（C4，TASK-20260513-01 派生）
+
+`git commit -m "..."` 在 sandbox + heredoc 嵌套场景下偶发把多字节 unicode 字符（中文标点、emoji、连字符 `—` U+2014）写成 mojibake（`â€”` 等乱码）。提交后 `git log --oneline` 即可暴露但已晚。
+
+### 提交前自检
+
+每次 `git commit -m "$(cat <<'EOF' ... EOF)"` 之后立即执行：
+
+```bash
+# 只匹配高置信度 mojibake 序列（cp1252 误解码 UTF-8 的特征字符串）
+# - â€" (em-dash)、â€¦ (ellipsis)、â€™ (right single quote)、â€œ (left double)
+# - Ã© / Ãª / Ã¨ (西欧字母 mojibake)
+# 避免泛 UTF-8 字节模式以防误报合法 CJK / accented 字符
+git log -1 --format='%B' \
+    | grep -qE 'â€["¦™œ]|Ã[©ªèé¨]' \
+    && echo "[FAIL] commit message contains mojibake" \
+    || echo "[PASS] commit message is clean UTF-8"
+```
+
+如果触发 FAIL：
+1. 立即 `git commit --amend -m "$(cat <<'EOF' ... EOF)"` 重写消息
+2. 必要时检查终端 / shell locale (`echo $LANG`，应为 `*.UTF-8`)
+3. 优先用 ASCII 替代品（`-` 替 `—` / `'` 替 `'` / `"` 替 `"`）
+
+### 适用范围
+
+- ✅ 强制：所有 `chore(workflow):` / `docs(reflect):` / `docs(archive):` 等工作流产出物提交（消息长，多语种内容多，最易踩坑）
+- ✅ 强制：所有含中英文混排 + 标点的提交消息
+- ⚪ 可选：纯 ASCII 提交（如 `fix(typo): ...`）可跳过
+
+### 真实案例
+
+TASK-20260513-01 多次 commit 消息含 `—`（U+2014 em dash）被错写为 `â€"` → 必须 amend 修复 → 浪费 push/review 时间。
+
 ## 提交频率
 
 - **每完成一个计划任务后提交**（一个任务可能包含多个 TDD 循环）
 - 在提交前完成代码审查（`code-review.mdc`）
 - 不要积攒大量变更后一次性提交
 - 提交前运行完整测试套件确认通过
+
+**Level 4 子系统粒度提交（强制）：**
+- Level 4 任务**必须**至少按子系统分别提交，禁止将所有子系统合并为单次原子大提交
+- 每个子系统完成并通过测试后独立提交，便于 code review 逐子系统审查和 `git bisect` 精确定位回归
+- 提交消息应标注子系统编号和名称，例如 `feat(error-codes): add AEGIS-xxxx error code system (#1/5)`
+- 如果子系统之间存在强依赖，可在依赖方提交中合并少量基础设施变更，但应在提交消息中说明
 
 **提交流程：** TDD 循环（可多次）→ 代码审查 → 测试全部通过 → 提交
 
@@ -106,4 +161,4 @@ alwaysApply: false
 | Level 1 | 征求用户明确同意后，可以在当前分支直接修复 |
 | Level 2 | 创建功能分支 |
 | Level 3 | 创建功能分支，可能需要多次提交 |
-| Level 4 | 创建功能分支，分阶段提交，可能需要中间 PR |
+| Level 4 | 创建功能分支，**按子系统分提交**（强制），每个子系统独立 commit 便于 bisect |

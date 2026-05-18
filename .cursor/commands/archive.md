@@ -80,19 +80,44 @@ description: "创建综合归档文档并更新 Memory Bank，为下一个任务
 - **systemPatterns.md** — 追加新发现的架构模式、编码规范
 - **productContext.md** — 追加产品功能变化（如适用）
 
+### 4.5 收尾检查与提交
+
+归档前验证以下事项：
+
+- **改进建议迁移确认：** 检查 reflection 文档中的 P0/P1 建议：
+  - P0 建议是否已在本任务中落实？如未落实 → 提示用户处理
+  - P1 建议是否已迁移到 `activeContext.md` 待处理事项？如未迁移 → 执行迁移
+
+- **提交归档产出物：** 运行 `git status`，将当前任务相关的所有变更提交到当前分支：
+  - `memory-bank/archive/archive-[task_id].md`
+  - 所有已更新的 Memory Bank 文件和知识库文件
+  - 提交消息格式：`docs(archive): add archive for [task_id]`
+  - 如果有不属于当前任务的变更 → 警告用户并排除出本次提交
+  - 如果 git 不可用，跳过提交步骤
+  - 确保提交后 working tree 干净
+
 ### 5. 完成开发分支（Level 2+）
 
 遵循 `.cursor/rules/skills/git-workflow.mdc` 的"完成开发分支"流程：
 - 向用户展示选项：合并到主分支 / 创建 PR / 保留分支 / 放弃
-- 执行用户选择
+- 执行用户选择（此时所有变更已提交，合并/PR 操作在干净状态下进行）
 - 如果 git 不可用或 Level 1 在主分支直接修复，跳过此步骤
 
-### 6. 更新 Memory Bank
+### 6. 更新 Memory Bank（最终状态重置）
 
 - **activeContext.md** — 先将阶段更新为 `归档中`
 - **tasks.md** — 标记任务为 `已完成`，更新任务历史表
 - **progress.md** — 将当前任务进度归档到归档文档后，清理 `progress.md` 中该任务的临时记录，重置为等待新任务
-- **activeContext.md** — 归档操作全部完成后，重置为 `空闲` 状态，准备接受新任务
+- **activeContext.md** — 确认 reflection 中 P1 改进建议已在「待处理事项」中；归档操作全部完成后，重置为 `空闲` 状态，准备接受新任务
+- **跨分支状态一致性：** 如果归档涉及分支切换（如功能分支合并回主分支），确保**最终所在分支**上的 `activeContext.md` 阶段为 `空闲`。归档完成后运行 `git diff HEAD -- memory-bank/activeContext.md` 确认状态字段已正确提交。如果从功能分支切换到主分支后 `activeContext.md` 仍显示旧任务状态，执行状态重置并提交
+
+### 6.5 最终提交
+
+在主分支（或合并后的当前分支）上提交 Memory Bank 状态重置：
+- 提交消息格式：`chore(workflow): complete [task_id] and reset to idle`
+- 如果步骤 5 选择了"创建 PR"或"保留分支"，先切回主分支后再执行此提交
+- 如果 git 不可用，跳过此步骤
+- 确保提交后 working tree 干净
 
 ### 7. 输出
 
